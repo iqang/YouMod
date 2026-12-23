@@ -3,9 +3,9 @@ on:
   workflow_dispatch:
     inputs:
       ipa_url:
-        description: "URL to the decrypted IPA file"
+        description: "URL to the decrypted IPA file (leave empty to auto-fetch latest IPA from iqang/yt-ipa-private)"
         default: ""
-        required: true
+        required: false
         type: string
 
       display_name:
@@ -114,12 +114,29 @@ jobs:
         run: |
           /home/linuxbrew/.linuxbrew/bin/megadl --no-progress --path youtube.ipa "$IPA_URL"
 
-      - name: Download IPA from direct URL
+      - name: Download IPA from direct URL or private releases
         if: ${{ !startsWith(inputs.ipa_url, 'https://mega.nz/') }}
         env:
           IPA_URL: ${{ inputs.ipa_url }}
+          IPA_REPO: ${{ vars.BASE_IPA_REPO || 'iqang/yt-ipa-private' }}
+          GH_TOKEN: ${{ secrets.BASE_IPA_TOKEN }}
         run: |
-          wget "$IPA_URL" --quiet --no-verbose --tries=3 --retry-connrefused -O youtube.ipa
+          if [ -n "$IPA_URL" ]; then
+            wget "$IPA_URL" --quiet --no-verbose --tries=3 --retry-connrefused -O youtube.ipa
+          else
+            if [ -z "$GH_TOKEN" ]; then
+              echo "::error::Please provide ipa_url or configure BASE_IPA_TOKEN."
+              exit 1
+            fi
+            IPA_INFO=$(gh api "repos/${IPA_REPO}/releases?per_page=15" | python3 -c 'import json, sys; print(next((r["tag_name"] + "\t" + a["name"] for r in json.load(sys.stdin) if not r.get("draft") for a in r.get("assets", []) if a.get("name", "").lower().endswith(".ipa")), ""))')
+            IFS=$'\t' read -r TAG ASSET_NAME <<< "$IPA_INFO"
+            if [ -z "$TAG" ] || [ -z "$ASSET_NAME" ]; then
+              echo "::error::No .ipa asset found in non-draft releases of ${IPA_REPO}."
+              exit 1
+            fi
+            echo "Downloading ${ASSET_NAME} from ${IPA_REPO} (${TAG})..."
+            gh release download "$TAG" -R "$IPA_REPO" --pattern "$ASSET_NAME" --output youtube.ipa
+          fi
 
       - name: Validate IPA
         run: |
